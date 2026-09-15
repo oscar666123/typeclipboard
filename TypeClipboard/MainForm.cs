@@ -29,6 +29,14 @@ public partial class MainForm : Form
     private bool _isInitializingShortcuts;
     private bool _isTyping;
     private bool _isClosing;
+    private bool _isInitializing = true;
+    private bool _settingsSaveFailed;
+    private readonly Action<AppSettings> _writeSettings;
+    private bool _closeReady;
+    private Task _typingTask = Task.CompletedTask;
+    private Task _historyLoadTask = Task.CompletedTask;
+    private readonly HashSet<Task> _historySaveTasks = [];
+    private bool _historySaveFailed;
     private Keys _emergencyShortcut = Keys.F8;
     private Keys _typeShortcut = Keys.F9;
     private Keys _stopShortcut = Keys.F10;
@@ -43,9 +51,15 @@ public partial class MainForm : Form
     private int _mainLayoutPadding;
     private int _collapsedClientWidth;
 
-    public MainForm()
+    public MainForm() : this(settings => settings.Save())
     {
+    }
+
+    internal MainForm(Action<AppSettings> writeSettings)
+    {
+        _writeSettings = writeSettings;
         InitializeComponent();
+        Enabled = false;
     }
 
     private bool IsTyping
@@ -179,23 +193,61 @@ public partial class MainForm : Form
         _stopShortcutHotKeyManager = new HotKeyManager(Handle, StopShortcutHotKeyId);
         InitializeShortcutButtons();
         InitializeHistoryUi();
-        await LoadHistoryAsync();
+        _historyLoadTask = LoadHistoryAsync();
+        await _historyLoadTask;
+        if (_isClosing || IsDisposed) return;
+        _isInitializing = false;
+        Enabled = true;
         RegisterConfiguredHotKeys();
         RegisterClipboardListener();
         StartClipboardPolling();
         LoadClipboardText("Auto loaded", forceReload: true, showErrors: true);
     }
 
-    private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+    private async void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
     {
+        if (_closeReady) return;
+        e.Cancel = true;
+        if (_isClosing) return;
         _isClosing = true;
+        Enabled = false;
         RequestStop("Stopped");
         _clipboardPollTimer?.Stop();
+        try
+        {
+            await _historyLoadTask;
+            await _typingTask;
+            while (_historySaveTasks.Count > 0)
+            {
+                await Task.WhenAll(_historySaveTasks.ToArray());
+                await Task.Yield();
+            }
+            if (_historySaveFailed)
+            {
+                await SaveHistoryAsync("History saved");
+                if (_historySaveFailed)
+                    throw new IOException("History could not be saved. Resolve the storage error and close again.");
+            }
+            if (_settingsSaveFailed && !SaveSettings("Settings saved"))
+                throw new IOException("Settings apply only to this session. Resolve the storage error and close again to retry.");
+        }
+        catch (Exception ex)
+        {
+            _isClosing = false;
+            Enabled = true;
+            IsTyping = false;
+            _clipboardPollTimer?.Start();
+            SetIdleStatus($"Close postponed: {ex.Message}");
+            return;
+        }
         _clipboardPollTimer?.Dispose();
         RemoveClipboardFormatListener(Handle);
         _emergencyHotKeyManager?.Dispose();
         _typeShortcutHotKeyManager?.Dispose();
         _stopShortcutHotKeyManager?.Dispose();
+        _closeReady = true;
+        // Let the first FormClosing event finish cancelling before closing again.
+        BeginInvoke(new Action(Close));
     }
 
     private void copyClipboardButton_Click(object? sender, EventArgs e)
@@ -278,11 +330,14 @@ public partial class MainForm : Form
         Keys triggeringShortcut = Keys.None,
         IntPtr preferredFocusWindow = default)
     {
-        if (IsTyping)
-        {
-            return;
-        }
+        if (IsTyping || _isClosing || _isInitializing) return;
+        _typingTask = RunTypingAsync(text, preferredTarget, triggeringShortcut, preferredFocusWindow);
+        await _typingTask;
+    }
 
+    private async Task RunTypingAsync(string text, IntPtr preferredTarget,
+        Keys triggeringShortcut, IntPtr preferredFocusWindow)
+    {
         LoadClipboardText("Auto loaded", forceReload: false, showErrors: false);
 
         if (string.IsNullOrWhiteSpace(text))
@@ -487,12 +542,14 @@ public partial class MainForm : Form
     {
         try
         {
-            _settings.Save();
+            _writeSettings(_settings);
+            _settingsSaveFailed = false;
             SetIdleStatus(successStatus);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            _settingsSaveFailed = true;
             SetIdleStatus($"Error saving settings: {ex.Message}");
             return false;
         }
@@ -558,7 +615,7 @@ public partial class MainForm : Form
         _historyPanel.LoadRequested += LoadHistoryItem;
         _historyPanel.TypeRequested += item => _ = StartTypingAsync(item.Content);
         _historyPanel.CopyRequested += CopyHistoryItem;
-        _historyPanel.PinRequested += async item => { item.IsPinned = !item.IsPinned; await SaveHistoryAsync("History saved"); };
+        _historyPanel.PinRequested += async item => await ToggleHistoryPinAsync(item);
         _historyPanel.DeleteRequested += DeleteHistoryItem;
         _historyPanel.ClearRequested += ClearUnpinnedHistory;
         _historyPanel.DeleteAllRequested += DeleteAllHistory;
@@ -569,17 +626,18 @@ public partial class MainForm : Form
         Button historyButton = new() { Text = "Type History", Location = new Point(120, 332), Size = new Size(110, 27) };
         historyButton.Click += (_, _) => ToggleHistory(_historyPanel?.Visible != true);
 
-        _saveHistoryCheckBox = new CheckBox { Text = "Save Type History", AutoSize = true, Checked = _settings.SaveTypeHistory, Location = new Point(241, 336) };
+        _saveHistoryCheckBox = new CheckBox { Text = "Save history (plain text)", AutoSize = true, Checked = _settings.SaveTypeHistory, Location = new Point(241, 336) };
         _saveHistoryCheckBox.CheckedChanged += (_, _) =>
         {
-            _settings.SaveTypeHistory = _saveHistoryCheckBox.Checked;
-            SaveSettings(_settings.SaveTypeHistory ? "History saving enabled" : "History saving disabled");
+            if (_isInitializing || _isClosing) return;
+            SetHistorySaving(_saveHistoryCheckBox.Checked);
         };
 
         _maximumHistoryNumeric = new NumericUpDown { Minimum = 20, Maximum = 1000, Value = Math.Clamp(_settings.MaximumHistoryItems, 20, 1000), Location = new Point(352, 364), Size = new Size(120, 23) };
         Label maximumLabel = new() { Text = "Maximum history items", AutoSize = true, Location = new Point(213, 367) };
         _maximumHistoryNumeric.ValueChanged += async (_, _) =>
         {
+            if (_isInitializing || _isClosing) return;
             _settings.MaximumHistoryItems = (int)_maximumHistoryNumeric.Value;
             _historyStore.Trim(_settings.MaximumHistoryItems);
             SaveSettings("History limit updated");
@@ -624,7 +682,7 @@ public partial class MainForm : Form
         actions.Controls.Add(stopButton, 2, 0);
         mainLayout.Controls.Add(actions, 0, 1);
 
-        TableLayoutPanel options = CreateLayoutRow(3, [30, 35, 35]);
+        TableLayoutPanel options = CreateLayoutRow(3, [25, 30, 45]);
         ConfigureRowControl(typeEnterCheckBox);
         ConfigureRowControl(alwaysOnTopCheckBox);
         ConfigureRowControl(_saveHistoryCheckBox);
@@ -714,6 +772,21 @@ public partial class MainForm : Form
         control.Margin = new Padding(3);
     }
 
+    private void SetHistorySaving(bool enabled)
+    {
+        _settings.SaveTypeHistory = enabled;
+        SaveSettings(enabled ? "History saving enabled" : "History saving disabled");
+    }
+
+    private async Task ToggleHistoryPinAsync(TypeHistoryItem item)
+    {
+        if (_isInitializing || _isClosing) return;
+        item.IsPinned = !item.IsPinned;
+        _historyStore.Trim(_settings.MaximumHistoryItems);
+        RefreshHistory();
+        await SaveHistoryAsync("History saved");
+    }
+
     private async Task LoadHistoryAsync()
     {
         try
@@ -737,14 +810,24 @@ public partial class MainForm : Form
 
     private async Task SaveHistoryAsync(string successStatus)
     {
+        Task saveTask = SaveHistoryCoreAsync(successStatus);
+        _historySaveTasks.Add(saveTask);
+        try { await saveTask; }
+        finally { _historySaveTasks.Remove(saveTask); }
+    }
+
+    private async Task SaveHistoryCoreAsync(string successStatus)
+    {
         try
         {
             await _historyStore.SaveAsync();
+            _historySaveFailed = false;
             RefreshHistory();
             SetIdleStatus(successStatus);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            _historySaveFailed = true;
             SetIdleStatus($"Failed to save history: {ex.Message}");
         }
     }
@@ -753,6 +836,7 @@ public partial class MainForm : Form
 
     private void LoadHistoryItem(TypeHistoryItem item)
     {
+        if (_isInitializing || _isClosing) return;
         clipboardTextBox.Text = item.Content;
         clipboardTextBox.SelectionStart = clipboardTextBox.TextLength;
         clipboardTextBox.Focus();
@@ -761,6 +845,7 @@ public partial class MainForm : Form
 
     private void CopyHistoryItem(TypeHistoryItem item)
     {
+        if (_isInitializing || _isClosing) return;
         try
         {
             Clipboard.SetText(item.Content);
@@ -774,6 +859,7 @@ public partial class MainForm : Form
 
     private async void DeleteHistoryItem(TypeHistoryItem item)
     {
+        if (_isInitializing || _isClosing) return;
         if (MessageBox.Show("Delete this history item?", "Type History", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         _historyStore.Items.Remove(item);
         await SaveHistoryAsync("History item deleted");
@@ -781,6 +867,7 @@ public partial class MainForm : Form
 
     private async void ClearUnpinnedHistory()
     {
+        if (_isInitializing || _isClosing) return;
         if (MessageBox.Show("Clear all unpinned history items? Pinned items will remain.", "Clear Type History", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         _historyStore.Items.RemoveAll(item => !item.IsPinned);
         await SaveHistoryAsync("History cleared");
@@ -788,6 +875,7 @@ public partial class MainForm : Form
 
     private async void DeleteAllHistory()
     {
+        if (_isInitializing || _isClosing) return;
         if (MessageBox.Show("Permanently delete ALL Type History, including pinned items? This cannot be undone.", "Delete All Type History", MessageBoxButtons.YesNo, MessageBoxIcon.Stop) != DialogResult.Yes) return;
         _historyStore.Items.Clear();
         await SaveHistoryAsync("History cleared");
@@ -1456,6 +1544,8 @@ public partial class MainForm : Form
 
     private void SetIdleStatus(string status)
     {
+        if (_settingsSaveFailed)
+            status = "Settings apply only to this session; close to retry saving | " + status;
         string[] warnings = new string?[] { _hotKeyWarning, _typeShortcutWarning, _stopShortcutWarning }
             .Where(warning => !string.IsNullOrWhiteSpace(warning))
             .Select(warning => warning!)

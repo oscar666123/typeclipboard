@@ -21,7 +21,12 @@ $publishDir = Join-Path $artifactsDir "publish"
 $portableZip = Join-Path $artifactsDir "TypeClipboard-Portable-v$Version.zip"
 
 New-Item -ItemType Directory -Force -Path $artifactsDir | Out-Null
-if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
+$resolvedArtifacts = [IO.Path]::GetFullPath($artifactsDir).TrimEnd('\') + '\'
+$resolvedPublish = [IO.Path]::GetFullPath($publishDir)
+if (!$resolvedPublish.StartsWith($resolvedArtifacts, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Publish directory must stay inside artifacts."
+}
+if (Test-Path -LiteralPath $publishDir) { Remove-Item -LiteralPath $publishDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 
 dotnet publish $projectPath `
@@ -37,6 +42,8 @@ dotnet publish $projectPath `
     -p:DebugType=None `
     -p:DebugSymbols=false `
     -o $publishDir
+
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
 Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $portableZip -Force

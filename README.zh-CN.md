@@ -62,7 +62,7 @@ Type Clipboard 是一个 Windows 桌面小工具，用来把剪贴板文本模�
 - **Stop shortcut**：点击按键按钮，再按下新的全局 Stop 快捷键；默认 F10。
 - **Always on top**：让 Type Clipboard 保持在其他窗口上方，同时保留正常最小化功能。
 - **Type History**：展开或收起可搜索的历史侧栏。
-- **Save Type History**：控制后续 Type 操作是否写入历史。
+- **Save history (plain text)**：控制后续 Type 操作是否写入历史。新用户默认关闭，已有明确设置继续保留。
 - **Pause History**：在当前程序运行期间暂停记录，已有历史仍可使用。
 - **Maximum history items**：设置 20–1000 条未置顶历史上限。
 
@@ -81,7 +81,7 @@ Type Clipboard 是一个 Windows 桌面小工具，用来把剪贴板文本模�
 
 三个自定义快捷键、Emergency 启用状态、窗口置顶、历史保存开关和历史数量上限保存在 `%LOCALAPPDATA%\TypeClipboard\settings.json`。
 
-Type History 保存在 `%APPDATA%\TypeClipboard\type-history.json`。历史记录来源仅为程序的 **Type** 操作；剪贴板自动刷新不会创建历史记录。历史文件以明文 JSON 保存输入内容，处理密码、API Key、令牌或私密命令时，应使用 **Pause History**、关闭 **Save Type History**，或及时删除敏感记录。
+Type History 保存在 `%APPDATA%\TypeClipboard\type-history.json`。历史记录来源仅为程序的 **Type** 操作；剪贴板自动刷新不会创建历史记录。历史文件以明文 JSON 保存输入内容，处理密码、API Key、令牌或私密命令时，应使用 **Pause History**、关闭 **Save history (plain text)**，或及时删除敏感记录。
 
 ## Auto loaded 反复提示或窗口闪烁
 
@@ -130,3 +130,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 - 全局快捷键被其他程序占用时可能注册失败，Type Clipboard 会在状态栏显示提示。
 - 置顶历史不会被容量上限自动清理，也不会被普通 **Clear all** 删除。
 - 历史文件损坏时会重命名为 `type-history-corrupted-<时间戳>.json`，程序会使用空历史继续运行。
+
+每个用户同时运行一个实例。关闭窗口会等待历史保存完成；保存失败时保留窗口并显示错误。

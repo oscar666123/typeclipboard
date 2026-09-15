@@ -5,6 +5,15 @@ namespace TypeClipboard;
 
 internal sealed class TypeHistoryStore
 {
+    private readonly string _path;
+
+    public TypeHistoryStore(string? path = null)
+    {
+        _path = path ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "TypeClipboard", "type-history.json");
+    }
+
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -16,7 +25,7 @@ internal sealed class TypeHistoryStore
 
     public async Task LoadAsync()
     {
-        string path = GetPath();
+        string path = _path;
         if (!File.Exists(path) || new FileInfo(path).Length == 0)
         {
             return;
@@ -73,12 +82,10 @@ internal sealed class TypeHistoryStore
     public void Trim(int maximumItems)
     {
         maximumItems = Math.Clamp(maximumItems, 20, 1000);
-        while (Items.Count > maximumItems)
-        {
-            TypeHistoryItem? oldest = Items.Where(item => !item.IsPinned).MinBy(item => item.LastUsedAt);
-            if (oldest is null) break;
-            Items.Remove(oldest);
-        }
+        TypeHistoryItem[] unpinned = Items.Where(item => !item.IsPinned)
+            .OrderBy(item => item.LastUsedAt).ToArray();
+        foreach (TypeHistoryItem item in unpinned.Take(Math.Max(0, unpinned.Length - maximumItems)))
+            Items.Remove(item);
     }
 
     public async Task SaveAsync()
@@ -86,12 +93,19 @@ internal sealed class TypeHistoryStore
         await _saveLock.WaitAsync();
         try
         {
-            string path = GetPath();
+            // Called on the UI thread: capture values before the first file I/O await.
+            TypeHistoryItem[] snapshot = Items.Select(item => new TypeHistoryItem
+            {
+                Id = item.Id, Content = item.Content, CreatedAt = item.CreatedAt,
+                LastUsedAt = item.LastUsedAt, UseCount = item.UseCount,
+                Status = item.Status, IsPinned = item.IsPinned
+            }).ToArray();
+            string path = _path;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temporaryPath = path + ".tmp";
             await using (FileStream stream = new(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await JsonSerializer.SerializeAsync(stream, Items, _jsonOptions);
+                await JsonSerializer.SerializeAsync(stream, snapshot, _jsonOptions);
                 await stream.FlushAsync();
             }
             File.Move(temporaryPath, path, overwrite: true);
@@ -101,10 +115,6 @@ internal sealed class TypeHistoryStore
             _saveLock.Release();
         }
     }
-
-    private static string GetPath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "TypeClipboard", "type-history.json");
 
     private static bool IsValid(List<TypeHistoryItem?>? items)
     {

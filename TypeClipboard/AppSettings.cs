@@ -24,7 +24,7 @@ internal sealed class AppSettings
 
     public bool AlwaysOnTop { get; set; } = true;
 
-    public bool SaveTypeHistory { get; set; } = true;
+    public bool SaveTypeHistory { get; set; } = false;
 
     public int MaximumHistoryItems { get; set; } = 100;
 

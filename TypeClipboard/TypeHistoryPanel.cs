@@ -121,9 +121,7 @@ internal sealed class TypeHistoryPanel : UserControl
         e.DrawBackground();
         if (e.Index < 0 || _list.Items[e.Index] is not TypeHistoryItem item) return;
         Rectangle bounds = e.Bounds;
-        string preview = item.Content.Replace("\r\n", "\n").Replace('\r', '\n');
-        string[] lines = preview.Split('\n');
-        preview = string.Join(Environment.NewLine, lines.Take(3));
+        string preview = item.Preview;
         TextRenderer.DrawText(e.Graphics, preview, Font, new Rectangle(bounds.X + 7, bounds.Y + 5, bounds.Width - 14, 48), ForeColor, TextFormatFlags.EndEllipsis | TextFormatFlags.WordBreak);
         string meta = $"{(item.IsPinned ? "📌 " : "")}{item.LastUsedAt.LocalDateTime:g} · {item.Content.Length} chars" + (item.UseCount > 1 ? $" · used {item.UseCount}x" : "") + $" · {item.Status}  ⋯";
         TextRenderer.DrawText(e.Graphics, meta, Font, new Rectangle(bounds.X + 7, bounds.Bottom - 25, bounds.Width - 14, 20), SystemColors.GrayText, TextFormatFlags.EndEllipsis);

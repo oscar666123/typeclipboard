@@ -62,7 +62,7 @@ Always launch the extracted copy. Archive preview tools may start the EXE from a
 - **Stop shortcut**: click the key button, then press a new global Stop shortcut; the default is F10.
 - **Always on top**: keeps Type Clipboard above other windows while preserving normal minimization.
 - **Type History**: opens or collapses the searchable history panel.
-- **Save Type History**: controls whether future Type actions are recorded.
+- **Save history (plain text)**: controls whether future Type actions are recorded. Disabled by default for new users; existing explicit settings are preserved.
 - **Pause History**: pauses recording for the current app session while keeping existing history available.
 - **Maximum history items**: sets the unpinned history limit from 20 to 1000.
 
@@ -81,7 +81,7 @@ Keyboard navigation:
 
 The three custom shortcuts, Emergency enablement, always-on-top, history enablement, and history limit settings are stored in `%LOCALAPPDATA%\TypeClipboard\settings.json`.
 
-Type History is stored in `%APPDATA%\TypeClipboard\type-history.json`. History recording uses only the app's **Type** action; clipboard auto-refresh does not create history entries. The history file contains typed text in plain JSON, so use **Pause History**, disable **Save Type History**, or delete sensitive entries when working with passwords, API keys, tokens, or private commands.
+Type History is stored in `%APPDATA%\TypeClipboard\type-history.json`. History recording uses only the app's **Type** action; clipboard auto-refresh does not create history entries. The history file contains typed text in plain JSON, so use **Pause History**, disable **Save history (plain text)**, or delete sensitive entries when working with passwords, API keys, tokens, or private commands.
 
 ## Repeated Auto Loaded Messages or Flicker
 
@@ -130,3 +130,5 @@ The script reads the default version from the project file. To build a specific 
 - A global shortcut may be unavailable when another app already registered it; Type Clipboard reports this in the status bar.
 - Pinned history entries are excluded from automatic limit cleanup and normal **Clear all** operations.
 - A corrupted history file is renamed to `type-history-corrupted-<timestamp>.json`, and the app continues with an empty history.
+
+The app runs as a single instance per user. Closing waits for pending history saves; a save failure keeps the window open and displays the error.
