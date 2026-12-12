@@ -11,6 +11,11 @@ public static class TypeClipboardSmoke {
     [DllImport("user32")] static extern bool EnumWindows(EnumProc proc, IntPtr param);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32")] static extern int GetWindowLongW(IntPtr hwnd, int index);
+    public static bool Shown(IntPtr window, int id) {
+        // The parent is hidden in CI. Check the child's own WS_VISIBLE flag.
+        return (GetWindowLongW(GetDlgItem(window,id),-16) & 0x10000000) != 0;
+    }
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -69,9 +74,16 @@ try {
         $shortcut = [TypeClipboardSmoke]::GetDlgItem($window,112)
         $shortcut -ne [IntPtr]::Zero -and [TypeClipboardSmoke]::Text($shortcut) -like '*Disabled*'
     } 'initialized dialog and migrated shortcut'
+    [void][TypeClipboardSmoke]::PostMessage([TypeClipboardSmoke]::GetDlgItem($window,114),245,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until { [TypeClipboardSmoke]::Shown($window,145) -and ![TypeClipboardSmoke]::Shown($window,121) } 'empty history'
+    [void][TypeClipboardSmoke]::PostMessage([TypeClipboardSmoke]::GetDlgItem($window,127),245,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until { [TypeClipboardSmoke]::Shown($window,115) -and ![TypeClipboardSmoke]::Shown($window,120) } 'history settings'
+    [void][TypeClipboardSmoke]::PostMessage([TypeClipboardSmoke]::GetDlgItem($window,137),245,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until { ![TypeClipboardSmoke]::Shown($window,136) -and [TypeClipboardSmoke]::Shown($window,101) } 'return to editor'
     # BM_CLICK on the remote-mode checkbox exercises native notification routing and persistence.
     [void][TypeClipboardSmoke]::PostMessage([TypeClipboardSmoke]::GetDlgItem($window,107),245,[IntPtr]::Zero,[IntPtr]::Zero)
     Wait-Until { (Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json).RemoteCompatibility } 'settings save'
+    if ([TypeClipboardSmoke]::Text([TypeClipboardSmoke]::GetDlgItem($window,146)) -notlike '*1500*50*') { throw 'Missing RDP delay hint' }
     if ($TestTyping) {
         Add-Type -AssemblyName System.Windows.Forms
         $previous = [TypeClipboardSmoke]::GetForegroundWindow()

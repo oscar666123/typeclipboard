@@ -24,7 +24,7 @@ Type Clipboard is a small Windows desktop app that simulates typing clipboard te
 - Optional always-on-top mode, enabled by default.
 - Restores the most recently selected external target when **Type** is clicked, then locks the run to that window and its detectable focused control after the start delay.
 - Stops when the active window or detectable focused control changes during typing.
-- Saves text sent through the **Type** action to a local Type History with Started, Completed, Stopped, and Failed states.
+- When enabled, saves text sent through the **Type** action to a local Type History with Started, Completed, Stopped, and Failed states.
 - Reuses exact duplicate history entries while updating their last-used time and use count.
 - Provides a searchable history list with load, type again, copy, pin, and delete actions.
 - Supports pausing history, disabling new history recording, and keeping pinned entries during normal clearing.
@@ -46,42 +46,44 @@ Always launch the extracted copy. Archive preview tools may start the EXE from a
 4. Place the caret in the target RDP, server, or app field, then click **Type**. The app restores that target automatically. You can also press the global Type shortcut in the target window; the default is F9.
 5. The app waits for the configured start delay after restoring the target, then types at the currently focused input position.
 6. Press the Emergency shortcut, the Stop shortcut, or click **Stop** to interrupt. The defaults are F8 and F10.
-7. Open **Type History** or press Ctrl+H to reuse previously typed text.
+7. Open **History** or press Ctrl+H to reuse previously typed text.
 
 ## Controls
 
-- **Refresh clipboard**: manually reloads text from the Windows clipboard.
+The main window keeps the preview, typing controls and delays together. Open **Settings** for always-on-top, global shortcuts and history preferences. On narrower desktops the panel replaces the editor until you press Esc or close the panel.
+
+- **Refresh**: manually reloads text from the Windows clipboard.
 - **Type**: restores the most recently selected external target and types after the start delay.
 - **Stop**: requests immediate cancellation.
-- **Type Enter**: sends Enter after all text is typed.
-- **Emergency** (Shortcuts group): enables the global Emergency stop shortcut.
+- **Press Enter after typing**: sends Enter after all text is typed.
+- **Emergency stop** in Settings: enables the global Emergency stop shortcut.
 - **Emergency key**: click the key button, then press a new Emergency shortcut; the default is F8.
 - **Start delay (ms)**: time from target restoration to the first typed character.
 - **Interkey delay (ms)**: delay after each typed character or line break.
 - **Type shortcut**: click the key button, then press a new global Type shortcut; the default is F9.
 - **Stop shortcut**: click the key button, then press a new global Stop shortcut; the default is F10.
 - **Always on top**: keeps Type Clipboard above other windows while preserving normal minimization.
-- **Type History**: opens or collapses the searchable history panel.
+- **History**: opens or collapses the searchable history panel.
 - **Save history (plain text)**: controls whether future Type actions are recorded. Disabled by default for new users; existing explicit settings are preserved.
-- **Pause History**: pauses recording for the current app session while keeping existing history available.
+- **Pause history**: pauses recording for the current app session while keeping existing history available.
 - **History limit**: sets the unpinned history limit from 20 to 1000.
 
 Settings migrated from an older release preserve a disabled Type or Stop shortcut. Recording a new key on the corresponding button enables it.
 
-History list actions include **Load to textbox**, **Type again**, **Copy to clipboard**, **Pin / Unpin**, and **Delete**. **Clear unpinned** removes unpinned entries after confirmation. The **Delete all including pinned** button asks for confirmation before removing every entry.
+History list actions include **Load to textbox**, **Type again**, **Copy to clipboard**, **Pin / Unpin**, and **Delete**. **Clear unpinned** removes unpinned entries after confirmation. Open **Manage** to clear history or choose **Delete all including pinned**. Both actions ask for confirmation. When recording is off, **History settings** opens the preferences without turning recording on.
 
 Keyboard navigation:
 
 - **Ctrl+H**: opens and focuses Type History.
-- **Enter**: loads the selected history item.
+- Press **Down** in the search field to focus the results. **Enter** loads the selection or the first match from the search field.
 - **Ctrl+Enter**: types the selected history item again.
 - **Delete**: asks to delete the selected history item.
-- **Escape**: collapses Type History.
+- **Escape**: closes History or Settings.
 - **Escape while changing a shortcut**: cancels the shortcut change.
 
 The three custom shortcuts, Emergency enablement, always-on-top, history enablement, and history limit settings are stored in `%LOCALAPPDATA%\TypeClipboard\settings.json`.
 
-Type History is stored in `%APPDATA%\TypeClipboard\type-history.json`. History recording uses only the app's **Type** action; clipboard auto-refresh does not create history entries. The history file contains typed text in plain JSON, so use **Pause History**, disable **Save history (plain text)**, or delete sensitive entries when working with passwords, API keys, tokens, or private commands.
+Type History is stored in `%APPDATA%\TypeClipboard\type-history.json`. History recording uses only the app's **Type** action; clipboard auto-refresh does not create history entries. The history file contains typed text in plain JSON, so use **Pause history**, disable **Save history (plain text)**, or delete sensitive entries when working with passwords, API keys, tokens, or private commands.
 
 ## Repeated Auto Loaded Messages or Flicker
 
@@ -103,9 +105,9 @@ cargo clippy --locked --all-targets -- -D warnings
 .\packaging\build-release.ps1
 ```
 
-The script reads the version from Cargo.toml and produces a Windows x64 ZIP containing TypeClipboard.exe. Use `-Version 0.5.0` to override the ZIP and EXE version. Settings, history files, and the per-user instance lock stay compatible with earlier C# releases.
+The script reads the version from Cargo.toml and produces a Windows x64 ZIP containing TypeClipboard.exe. Use `-Version 0.5.1` to override the ZIP and EXE version. Settings, history files, and the per-user instance lock stay compatible with earlier C# releases.
 
-With Type Clipboard closed, run `.\tests\package-smoke.ps1 -Zip .\artifacts\TypeClipboard-Portable-v0.5.0.zip` to check the packaged EXE with a temporary profile. Add `-TestTyping` on an interactive Windows desktop to verify received Unicode text and US scan codes in a dedicated text box. Use an English (US) layout, turn off Caps Lock, and release modifier keys for this test.
+With Type Clipboard closed, run `.\tests\package-smoke.ps1 -Zip .\artifacts\TypeClipboard-Portable-v0.5.1.zip` to check the packaged EXE with a temporary profile. Add `-TestTyping` on an interactive Windows desktop to verify received Unicode text and US scan codes in a dedicated text box. Use an English (US) layout, turn off Caps Lock, and release modifier keys for this test.
 
 ## Known Runtime Boundaries
 
@@ -128,4 +130,4 @@ If typing starts but the remote field stays empty, enable **RDP / Citrix mode**.
 
 Remote mode supports printable ASCII plus Enter and Tab. Tab acts as a physical Tab key and may change focus; the existing target-field guard then stops typing. Unsupported text is rejected before sending any characters. Use Unicode mode for Chinese and other Unicode text; successful forwarding depends on the remote client and server configuration.
 
-“Input sent” confirms local event submission. Verify the remote text before submitting it; clear **Type Enter** while diagnosing. If Windows rejects injection, check the target application's privilege level and your administrator's input policies. This mode respects those restrictions. Keyboard layout and Caps Lock state inside a remote session require manual verification.
+“Input sent” confirms local event submission. Verify the remote text before submitting it; clear **Press Enter after typing** while diagnosing. If Windows rejects injection, check the target application's privilege level and your administrator's input policies. This mode respects those restrictions. Keyboard layout and Caps Lock state inside a remote session require manual verification.

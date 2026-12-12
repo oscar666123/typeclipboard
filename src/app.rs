@@ -14,7 +14,6 @@ use std::{
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Gdi::{CreateFontIndirectW, DeleteObject, GetObjectW, HFONT, LOGFONTW},
     System::{
         DataExchange::*,
         LibraryLoader::GetModuleHandleW,
@@ -26,6 +25,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
+mod style;
 mod id {
     include!(concat!(env!("OUT_DIR"), "/ids.rs"));
 }
@@ -34,20 +34,59 @@ use id::*;
 const HOT_ID: i32 = 0x5401;
 const WAKE: u32 = WM_APP + 1;
 const SHORTCUTS: [i32; 3] = [EMERGENCY_KEY, TYPE_KEY, STOP_KEY];
-const PANEL: [i32; 12] = [
-    PANEL_LINE,
+const MAIN_CONTROLS: &[i32] = &[
+    HEADING,
+    COUNT_TEXT,
+    REFRESH,
+    HISTORY,
+    PREVIEW,
+    TYPE_TEXT,
+    STOP,
+    APPEND_ENTER,
+    MAIN_LINE,
+    START_LABEL,
+    START_DELAY,
+    KEY_LABEL,
+    KEY_DELAY,
+    REMOTE,
+    REMOTE_HINT,
+    FOOT_LINE,
+    STATUS,
+    SETTINGS,
+];
+const HISTORY_CONTROLS: &[i32] = &[
     SEARCH,
     ITEMS,
     LOAD,
     AGAIN,
     COPY,
     PIN,
-    DELETE_ITEM,
     PAUSE_HISTORY,
-    CLEAR,
-    CLEAR_ALL,
+    MORE,
     DETAILS,
 ];
+const SETTINGS_CONTROLS: &[i32] = &[
+    TOPMOST,
+    HOTKEY_TITLE,
+    HOTKEY_HELP,
+    TYPE_KEY,
+    STOP_KEY,
+    EMERGENCY_ENABLED,
+    EMERGENCY_KEY,
+    PREF_LINE,
+    HISTORY_TITLE,
+    SAVE_HISTORY,
+    LIMIT_LABEL,
+    LIMIT,
+    LIMIT_HELP,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Closed,
+    History,
+    Settings,
+}
 
 enum Event {
     Command(i32, u32),
@@ -65,6 +104,15 @@ thread_local! { static EVENTS: RefCell<VecDeque<Event>> = const {RefCell::new(Ve
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     let e = match msg {
         WM_INITDIALOG => return 1,
+        WM_CTLCOLOREDIT | WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            return style::background(w as _, l as _);
+        }
+        WM_DRAWITEM if l != 0 && w != 0 => {
+            // The DRAWITEMSTRUCT belongs to Windows for this callback only.
+            return style::draw(Dialog(hwnd), unsafe {
+                &*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT)
+            });
+        }
         WM_ACTIVATE if (w & 0xffff) != WA_INACTIVE as usize => {
             Event::Activate(Target::external(l as HWND))
         }
@@ -86,9 +134,39 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, w: usize, l: isize) 
     if msg == WM_ACTIVATE { 0 } else { 1 }
 }
 
+fn history_row(item: &store::Item) -> String {
+    let mut preview = String::new();
+    if item.is_pinned {
+        preview.push_str("★ ");
+    }
+    let mut chars = item.content.trim_start().chars();
+    for _ in 0..120 {
+        match chars.next() {
+            Some('\r' | '\n') => {
+                preview.push('…');
+                break;
+            }
+            Some(c) => preview.push(c),
+            None => break,
+        }
+    }
+    if !chars.as_str().is_empty() && !preview.ends_with('…') {
+        preview.push('…');
+    }
+    format!(
+        "{}\n{}   ·   {:?}   ·   {}×",
+        preview,
+        item.last_used_at
+            .with_timezone(&chrono::Local)
+            .format("%d %b %Y, %H:%M"),
+        item.status,
+        item.use_count
+    )
+}
+
 pub struct App {
     ui: Dialog,
-    bold: HFONT,
+    _fonts: style::Fonts,
     paths: Paths,
     settings: Settings,
     history: History,
@@ -97,7 +175,8 @@ pub struct App {
     job: Option<Job>,
     recording: Option<Uuid>,
     waiting_start: bool,
-    visible: bool,
+    panel: Panel,
+    compact: bool,
     paused: bool,
     displayed: Vec<Uuid>,
     capture: Option<usize>,
@@ -127,21 +206,9 @@ impl App {
             return Err(io::Error::last_os_error());
         }
         let ui = Dialog(hwnd);
-        // The primary action uses a semibold version of the dialog font.
-        let bold = unsafe {
-            let mut font = LOGFONTW::default();
-            GetObjectW(
-                ui.message(TYPE_TEXT, WM_GETFONT, 0, 0) as _,
-                size_of::<LOGFONTW>() as i32,
-                (&raw mut font).cast(),
-            );
-            font.lfWeight = 600;
-            CreateFontIndirectW(&font)
-        };
-        ui.message(TYPE_TEXT, WM_SETFONT, bold as usize, 0);
         let mut app = Self {
             ui,
-            bold,
+            _fonts: style::Fonts::apply(ui),
             paths,
             settings,
             history,
@@ -150,7 +217,8 @@ impl App {
             job: None,
             recording: None,
             waiting_start: false,
-            visible: false,
+            panel: Panel::Closed,
+            compact: false,
             paused: false,
             displayed: vec![],
             capture: None,
@@ -161,6 +229,14 @@ impl App {
             dirty: false,
             closed: false,
         };
+        let mut row = RECT {
+            bottom: 24,
+            ..Default::default()
+        };
+        unsafe {
+            MapDialogRect(ui.0, &mut row);
+        }
+        ui.message(ITEMS, LB_SETITEMHEIGHT, 0, row.bottom as isize);
         ui.message(PREVIEW, EM_SETLIMITTEXT, i32::MAX as usize - 1, 0);
         ui.message(
             SEARCH,
@@ -178,7 +254,8 @@ impl App {
         ui.check(EMERGENCY_ENABLED, app.settings.emergency_shortcut_enabled);
         ui.enable(STOP, false);
         app.set_topmost();
-        app.panel(false);
+        app.show_panel(Panel::Closed);
+        app.mode_hint();
         for i in 0..3 {
             app.register(i);
         }
@@ -187,12 +264,13 @@ impl App {
             AddClipboardFormatListener(hwnd);
             SetTimer(hwnd, 1, 500, None);
         }
+        app.ui.set(COUNT_TEXT, "Empty");
         app.clipboard(true);
         Ok(app)
     }
 
     fn status(&self, message: &str) {
-        let mut parts = Vec::new();
+        let mut parts = vec![message.to_owned()];
         for (i, key) in self.settings.keys().into_iter().enumerate() {
             if self.settings.enabled()[i] && !self.registered[i] && self.capture != Some(i) {
                 parts.push(format!("{} unavailable", native::key_name(key)));
@@ -204,8 +282,11 @@ impl App {
         if let Some(e) = &self.history_error {
             parts.push(format!("History save failed: {e}"));
         }
-        parts.push(message.to_owned());
-        self.ui.set(STATUS, &parts.join(" | "));
+
+        self.ui.set(STATUS, &parts.join(" · "));
+        if self.compact && self.panel == Panel::Settings {
+            self.ui.set(HOTKEY_HELP, message);
+        }
     }
     fn set_topmost(&self) {
         unsafe {
@@ -255,6 +336,15 @@ impl App {
                 native::key_name(self.settings.keys()[i])
             };
             self.ui.set(id, &format!("{label}: {key}"));
+            if i != 0 {
+                let action = if i == 1 { TYPE_TEXT } else { STOP };
+                let title = if self.registered[i] && key.len() <= 6 {
+                    format!("{label}   {key}")
+                } else {
+                    label.into()
+                };
+                self.ui.set(action, &title);
+            }
         }
     }
     fn cancel_capture(&mut self) {
@@ -317,48 +407,104 @@ impl App {
             Ok(Some(text)) => {
                 self.ui.set(PREVIEW, text);
                 let status = if text.is_empty() {
-                    "Clipboard has no text".into()
+                    "Clipboard has no text"
+                } else if force {
+                    "Clipboard loaded"
                 } else {
-                    format!("Loaded {} characters", text.encode_utf16().count())
+                    "Ready"
                 };
-                self.status(&status);
+                self.update_count();
+                self.status(status);
             }
             Err(e) if force => self.status(&format!("Clipboard unavailable: {e}")),
             _ => (),
         }
     }
-    fn panel(&mut self, show: bool) {
-        self.visible = show;
-        unsafe {
-            let mut panel = RECT {
-                right: if show { 558 } else { 330 },
-                ..Default::default()
-            };
-            let mut outer = RECT::default();
-            let mut client = RECT::default();
-            MapDialogRect(self.ui.0, &mut panel);
-            GetWindowRect(self.ui.0, &mut outer);
-            GetClientRect(self.ui.0, &mut client);
-            SetWindowPos(
-                self.ui.0,
-                null_mut(),
-                0,
-                0,
-                panel.right + outer.right - outer.left - client.right,
-                outer.bottom - outer.top,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            for id in PANEL {
-                ShowWindow(self.ui.child(id), if show { SW_SHOW } else { SW_HIDE });
-            }
+    fn mode_hint(&self) {
+        self.ui.set(
+            REMOTE_HINT,
+            if self.settings.remote_compatibility {
+                "US keys · Min. 1500 / 50 ms"
+            } else {
+                "Unicode input"
+            },
+        );
+    }
+    fn update_count(&self) {
+        // Bound the work per edit. Windows lengths are UTF-16 units, so
+        // distinguish them from Unicode scalar counts for very large drafts.
+        let units = unsafe { GetWindowTextLengthW(self.ui.child(PREVIEW)) };
+        if units > 65_536 {
+            self.ui.set(COUNT_TEXT, &format!("{units} UTF-16 units"));
+            return;
         }
-        if show {
+        let label = match self.ui.text(PREVIEW).chars().count() {
+            0 => "Empty".into(),
+            1 => "1 character".into(),
+            count => format!("{count} characters"),
+        };
+        self.ui.set(COUNT_TEXT, &label);
+    }
+    fn toggle_panel(&mut self, next: Panel) {
+        self.show_panel(if self.panel == next {
+            Panel::Closed
+        } else {
+            next
+        });
+    }
+    fn show_panel(&mut self, next: Panel) {
+        self.cancel_capture();
+        let compact = style::resize(self.ui, next != Panel::Closed);
+        self.layout_panel(next, compact);
+    }
+    fn layout_panel(&mut self, next: Panel, compact: bool) {
+        let show = |id, on| unsafe {
+            ShowWindow(self.ui.child(id), if on { SW_SHOW } else { SW_HIDE });
+        };
+        self.panel = next;
+        self.ui.set(HOTKEY_HELP, "Click a shortcut to change it.");
+        if compact != self.compact {
+            for &id in MAIN_CONTROLS {
+                show(id, !compact);
+            }
+            let side = HISTORY_CONTROLS
+                .iter()
+                .chain(SETTINGS_CONTROLS)
+                .copied()
+                .chain([EMPTY_STATE, PANEL_TITLE, CLOSE_PANEL]);
+            style::move_side(self.ui, side, compact);
+            self.compact = compact;
+        }
+        for &id in HISTORY_CONTROLS {
+            show(id, next == Panel::History);
+        }
+        for &id in SETTINGS_CONTROLS {
+            show(id, next == Panel::Settings);
+        }
+        show(PANEL_LINE, next != Panel::Closed && !compact);
+        for id in [PANEL_TITLE, CLOSE_PANEL] {
+            show(id, next != Panel::Closed);
+        }
+        show(EMPTY_STATE, false);
+        self.ui.set(
+            PANEL_TITLE,
+            if next == Panel::Settings {
+                "Settings"
+            } else {
+                "Type History"
+            },
+        );
+        if next == Panel::History {
             self.refresh_list();
             self.ui.focus(SEARCH);
         } else {
             self.ui.message(ITEMS, LB_RESETCONTENT, 0, 0);
             self.displayed.clear();
-            self.ui.focus(PREVIEW);
+            self.ui.focus(if next == Panel::Settings {
+                TOPMOST
+            } else {
+                PREVIEW
+            });
         }
     }
     fn selected(&self) -> Option<Uuid> {
@@ -368,7 +514,7 @@ impl App {
             .and_then(|n| self.displayed.get(n).copied())
     }
     fn refresh_list(&mut self) {
-        if !self.visible {
+        if self.panel != Panel::History {
             return;
         }
         let selected = self.selected();
@@ -383,15 +529,7 @@ impl App {
                 {
                     continue;
                 }
-                let mut preview = String::new();
-                if pinned {
-                    preview.push_str("★ ");
-                }
-                let mut chars = item.content.chars().take_while(|&c| c != '\r' && c != '\n');
-                preview.extend(chars.by_ref().take(120));
-                if chars.next().is_some() || item.content.contains(['\r', '\n']) {
-                    preview.push('…');
-                }
+                let preview = history_row(item);
                 let row = self
                     .ui
                     .message(ITEMS, LB_ADDSTRING, 0, wide(&preview).as_ptr() as isize);
@@ -404,7 +542,38 @@ impl App {
                 }
             }
         }
+        let empty = self.displayed.is_empty();
+        self.ui.set(
+            EMPTY_STATE,
+            if !query.is_empty() {
+                "No matches. Try a different search."
+            } else if !self.settings.save_type_history {
+                "History is off.\r\nOpen History settings to save typed text."
+            } else if self.paused {
+                "History is paused."
+            } else {
+                "No typed text yet."
+            },
+        );
         self.ui.message(ITEMS, WM_SETREDRAW, 1, 0);
+        unsafe {
+            ShowWindow(self.ui.child(ITEMS), if empty { SW_HIDE } else { SW_SHOW });
+            ShowWindow(
+                self.ui.child(EMPTY_STATE),
+                if empty { SW_SHOW } else { SW_HIDE },
+            );
+        }
+        self.ui.enable(MORE, !self.history.0.is_empty());
+        self.ui.set(
+            PAUSE_HISTORY,
+            if !self.settings.save_type_history {
+                "History settings"
+            } else if self.paused {
+                "Resume history"
+            } else {
+                "Pause history"
+            },
+        );
         unsafe {
             windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.ui.child(ITEMS), null(), 1);
         }
@@ -416,21 +585,16 @@ impl App {
     }
     fn details(&self) {
         let item = self.selected_item();
-        self.ui.set(
-            DETAILS,
-            &item
-                .map(|i| {
-                    format!(
-                        "{:?} · used {}× · {}",
-                        i.status,
-                        i.use_count,
-                        i.last_used_at
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M")
-                    )
-                })
-                .unwrap_or_default(),
-        );
+        for id in [LOAD, AGAIN, COPY, PIN] {
+            self.ui.enable(id, item.is_some());
+        }
+        let count = self.displayed.len();
+        let info = match count {
+            0 => String::new(),
+            1 => "1 entry".into(),
+            n => format!("{n} entries"),
+        };
+        self.ui.set(DETAILS, &info);
         self.ui.set(
             PIN,
             if item.is_some_and(|i| i.is_pinned) {
@@ -499,6 +663,9 @@ impl App {
             self.save_settings();
         }
         if self.history_error.is_some() || self.settings_error.is_some() {
+            if self.compact {
+                self.show_panel(Panel::Closed);
+            }
             self.status("Close postponed. Resolve the storage error and retry.");
         } else {
             self.closed = true;
@@ -545,6 +712,9 @@ impl App {
             self.save_history();
             self.waiting_start = true;
         }
+        if self.compact {
+            self.show_panel(Panel::Closed);
+        }
         self.job = Some(job);
         self.typing_controls(true);
         self.status("Typing...");
@@ -569,15 +739,13 @@ impl App {
     }
     fn history_action(&mut self, id: i32) -> Result<(), String> {
         if id == PAUSE_HISTORY {
+            if !self.settings.save_type_history {
+                self.show_panel(Panel::Settings);
+                self.ui.focus(SAVE_HISTORY);
+                return Ok(());
+            }
             self.paused = !self.paused;
-            self.ui.set(
-                id,
-                if self.paused {
-                    "Resume history"
-                } else {
-                    "Pause history"
-                },
-            );
+            self.refresh_list();
             return Ok(());
         }
         if id == CLEAR || id == CLEAR_ALL {
@@ -602,11 +770,19 @@ impl App {
         match id {
             LOAD => {
                 self.ui.set(PREVIEW, &item.content);
+                self.update_count();
+                if self.compact {
+                    self.show_panel(Panel::Closed);
+                }
                 self.ui.focus(PREVIEW);
             }
             AGAIN => {
                 let text = item.content.clone();
                 self.ui.set(PREVIEW, &text);
+                self.update_count();
+                if self.compact {
+                    self.show_panel(Panel::Closed);
+                }
                 self.start(text, 0)?;
             }
             COPY => {
@@ -627,12 +803,17 @@ impl App {
         Ok(())
     }
     fn command(&mut self, id: i32, notification: u32) -> Result<(), String> {
+        if notification == BN_CLICKED && !SHORTCUTS.contains(&id) {
+            self.cancel_capture();
+        }
         match (id, notification) {
+            (PREVIEW, EN_CHANGE) => self.update_count(),
             (SEARCH, EN_CHANGE) => self.refresh_list(),
             (ITEMS, LBN_SELCHANGE) => {
                 self.details();
                 if let Some(item) = self.selected_item() {
                     self.ui.set(PREVIEW, &item.content);
+                    self.update_count();
                 }
             }
             (ITEMS, LBN_DBLCLK) => self.history_action(AGAIN)?,
@@ -655,7 +836,10 @@ impl App {
                 REFRESH => self.clipboard(true),
                 TYPE_TEXT => self.start(self.ui.text(PREVIEW).into(), 0)?,
                 STOP => self.stop(),
-                HISTORY => self.panel(!self.visible),
+                HISTORY => self.toggle_panel(Panel::History),
+                SETTINGS => self.toggle_panel(Panel::Settings),
+                CLOSE_PANEL => self.show_panel(Panel::Closed),
+                MORE => self.manage_history()?,
                 EMERGENCY_KEY | TYPE_KEY | STOP_KEY => {
                     let index = SHORTCUTS.iter().position(|&b| b == id).unwrap();
                     let previous = self.capture;
@@ -673,8 +857,14 @@ impl App {
                             self.settings.always_on_top = self.ui.checked(id);
                             self.set_topmost();
                         }
-                        REMOTE => self.settings.remote_compatibility = self.ui.checked(id),
-                        SAVE_HISTORY => self.settings.save_type_history = self.ui.checked(id),
+                        REMOTE => {
+                            self.settings.remote_compatibility = self.ui.checked(id);
+                            self.mode_hint();
+                        }
+                        SAVE_HISTORY => {
+                            self.settings.save_type_history = self.ui.checked(id);
+                            self.paused = false;
+                        }
                         _ => {
                             self.settings.emergency_shortcut_enabled = self.ui.checked(id);
                             self.register(0);
@@ -690,7 +880,7 @@ impl App {
                 LOAD | AGAIN | COPY | PIN | DELETE_ITEM | PAUSE_HISTORY | CLEAR | CLEAR_ALL => {
                     self.history_action(id)?
                 }
-                IDCANCEL if self.visible => self.panel(false),
+                IDCANCEL if self.panel != Panel::Closed => self.show_panel(Panel::Closed),
                 _ => (),
             },
             _ => (),
@@ -706,9 +896,58 @@ impl App {
             }
         }
     }
+    fn manage_history(&mut self) -> Result<(), String> {
+        let action = unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let selected = if self.selected().is_some() {
+                MF_STRING
+            } else {
+                MF_GRAYED
+            };
+            AppendMenuW(
+                menu,
+                selected,
+                DELETE_ITEM as usize,
+                wide("Delete selected").as_ptr(),
+            );
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                CLEAR as usize,
+                wide("Clear unpinned").as_ptr(),
+            );
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                CLEAR_ALL as usize,
+                wide("Delete all including pinned").as_ptr(),
+            );
+            let mut bounds = RECT::default();
+            GetWindowRect(self.ui.child(MORE), &mut bounds);
+            let action = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
+                bounds.right,
+                bounds.top,
+                0,
+                self.ui.0,
+                null(),
+            );
+            DestroyMenu(menu);
+            action
+        };
+        if action != 0 {
+            self.history_action(action)?;
+        }
+        Ok(())
+    }
     fn menu(&mut self, position: isize) {
         use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-        if !self.visible {
+        if self.panel != Panel::History {
             return;
         }
         let mut p = POINT {
@@ -821,17 +1060,20 @@ impl App {
         if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
             return false;
         }
-        let vk = msg.wParam as u16;
         let mods = (unsafe { GetKeyState(VK_SHIFT.into()) } < 0) as u32
             | (((unsafe { GetKeyState(VK_CONTROL.into()) } < 0) as u32) << 1)
             | (((unsafe { GetKeyState(VK_MENU.into()) } < 0) as u32) << 2);
+        self.route_key(msg, mods)
+    }
+    fn route_key(&mut self, msg: &MSG, mods: u32) -> bool {
+        let vk = msg.wParam as u16;
         let code = mods << 16 | u32::from(vk);
         if self.capture.is_some() {
             self.capture_key(code);
             return true;
         }
         if code == 0x20048 {
-            self.panel(true);
+            self.show_panel(Panel::History);
             return true;
         }
         for (i, key) in self.settings.keys().into_iter().enumerate() {
@@ -840,11 +1082,27 @@ impl App {
                 return true;
             }
         }
-        if vk == VK_ESCAPE && self.visible {
-            self.panel(false);
+        if vk == VK_ESCAPE && self.panel != Panel::Closed {
+            self.show_panel(Panel::Closed);
             return true;
         }
-        if self.visible && msg.hwnd == self.ui.child(ITEMS) {
+        if self.panel == Panel::History
+            && msg.hwnd == self.ui.child(SEARCH)
+            && !self.displayed.is_empty()
+            && matches!((vk, mods), (VK_DOWN, 0) | (VK_RETURN, 0 | 2))
+        {
+            if self.selected().is_none() {
+                self.ui.message(ITEMS, LB_SETCURSEL, 0, 0);
+                self.details();
+            }
+            if vk == VK_DOWN {
+                self.ui.focus(ITEMS);
+            } else if let Err(e) = self.history_action(if mods == 2 { AGAIN } else { LOAD }) {
+                self.status(&e);
+            }
+            return true;
+        }
+        if self.panel == Panel::History && msg.hwnd == self.ui.child(ITEMS) {
             let id = match (vk, mods) {
                 (VK_RETURN, 2) => AGAIN,
                 (VK_RETURN, 0) => LOAD,
@@ -932,7 +1190,6 @@ impl Drop for App {
             RemoveClipboardFormatListener(self.ui.0);
             KillTimer(self.ui.0, 1);
             DestroyWindow(self.ui.0);
-            DeleteObject(self.bold);
         }
         EVENTS.with_borrow_mut(VecDeque::clear);
     }
@@ -954,6 +1211,122 @@ mod tests {
         store::save(&paths.settings, &s).unwrap();
         App::open(paths).unwrap()
     }
+    fn shown(ui: Dialog, id: i32) -> bool {
+        unsafe { GetWindowLongW(ui.child(id), GWL_STYLE) as u32 & WS_VISIBLE != 0 }
+    }
+
+    #[test]
+    fn panel_switching_and_optional_history() {
+        let tmp = Temp::new();
+        let mut app = open(&tmp);
+        let ui = app.ui;
+        assert!(shown(ui, PREVIEW) && !shown(ui, SEARCH) && !shown(ui, LIMIT));
+        app.command(HISTORY, BN_CLICKED).unwrap();
+        assert!(shown(ui, EMPTY_STATE) && !shown(ui, ITEMS));
+        assert_eq!(ui.text(PAUSE_HISTORY), "History settings");
+        assert_eq!(unsafe { IsWindowEnabled(ui.child(LOAD)) }, 0);
+        app.command(PAUSE_HISTORY, BN_CLICKED).unwrap();
+        assert!(shown(ui, LIMIT) && !shown(ui, EMPTY_STATE) && !shown(ui, SEARCH));
+        assert!(!ui.checked(SAVE_HISTORY));
+        ui.check(SAVE_HISTORY, true);
+        app.command(SAVE_HISTORY, BN_CLICKED).unwrap();
+        app.command(TYPE_KEY, BN_CLICKED).unwrap();
+        app.command(HISTORY, BN_CLICKED).unwrap();
+        assert_eq!(app.capture, None);
+        assert_eq!(ui.text(PAUSE_HISTORY), "Pause history");
+        app.command(PAUSE_HISTORY, BN_CLICKED).unwrap();
+        assert!(app.paused && ui.text(EMPTY_STATE).contains("paused"));
+        app.command(CLOSE_PANEL, BN_CLICKED).unwrap();
+        assert!(!shown(ui, PANEL_TITLE) && shown(ui, PREVIEW));
+    }
+
+    #[test]
+    fn search_filters_without_overwriting_and_enter_loads_first_match() {
+        let tmp = Temp::new();
+        let mut app = open(&tmp);
+        let ui = app.ui;
+        app.history.start("one".into(), 100);
+        app.history.start("two".into(), 100);
+        app.show_panel(Panel::History);
+        ui.set(PREVIEW, "draft");
+        ui.set(SEARCH, "NOT FOUND");
+        app.drain();
+        assert!(app.displayed.is_empty() && shown(ui, EMPTY_STATE));
+        ui.set(SEARCH, "Wo");
+        app.drain();
+        assert!(shown(ui, ITEMS) && !shown(ui, EMPTY_STATE));
+        assert_eq!(ui.text(PREVIEW), "draft");
+        let mut msg = MSG {
+            message: WM_KEYDOWN,
+            hwnd: ui.child(SEARCH),
+            wParam: VK_RETURN.into(),
+            ..Default::default()
+        };
+        assert!(app.route_key(&msg, 0));
+        assert_eq!(ui.text(PREVIEW), "two");
+        assert_eq!(ui.text(COUNT_TEXT), "3 characters");
+        assert!(app.job.is_none());
+        msg.wParam = VK_ESCAPE.into();
+        assert!(app.route_key(&msg, 0));
+        assert!(app.panel == Panel::Closed);
+    }
+
+    #[test]
+    fn count_handles_surrogate_pairs_and_bounds_large_edits() {
+        let tmp = Temp::new();
+        let mut app = open(&tmp);
+        for (text, label) in [
+            (String::new(), "Empty"),
+            ("😀".into(), "1 character"),
+            ("A中😀".into(), "3 characters"),
+            ("😀".repeat(32_769), "65538 UTF-16 units"),
+        ] {
+            app.ui.set(PREVIEW, &text);
+            app.command(PREVIEW, EN_CHANGE).unwrap();
+            assert_eq!(app.ui.text(COUNT_TEXT), label);
+        }
+    }
+
+    #[test]
+    fn compact_panel_fits_and_restores_original_positions() {
+        let tmp = Temp::new();
+        let mut app = open(&tmp);
+        let ui = app.ui;
+        let bounds = |hwnd| {
+            let mut rect = RECT::default();
+            unsafe {
+                GetWindowRect(hwnd, &mut rect);
+            }
+            rect
+        };
+        let x = bounds(ui.child(SEARCH)).left;
+        for _ in 0..3 {
+            app.layout_panel(Panel::History, true);
+            assert!(!shown(ui, PREVIEW) && shown(ui, SEARCH));
+            let window = bounds(ui.0);
+            let search = bounds(ui.child(SEARCH));
+            assert!(search.left > window.left && search.right < window.right);
+            app.layout_panel(Panel::Settings, true);
+            assert!(shown(ui, LIMIT) && !shown(ui, SEARCH));
+            app.layout_panel(Panel::Closed, false);
+            assert!(shown(ui, PREVIEW));
+            assert_eq!(bounds(ui.child(SEARCH)).left, x);
+        }
+    }
+
+    #[test]
+    fn row_preview_limits_unicode_and_keeps_metadata_separate() {
+        let mut history = History::default();
+        history.start(format!("{}\r\nhidden", "中😀".repeat(90)).into(), 100);
+        let item = &mut history.0[0];
+        item.is_pinned = true;
+        let row = history_row(item);
+        let (text, detail) = row.split_once('\n').unwrap();
+        assert_eq!(text, format!("★ {}…", "中😀".repeat(60)));
+        assert!(detail.contains("Started") && detail.contains("1×"));
+        assert!(!row.contains("hidden"));
+    }
+
     #[test]
     fn native_dialog_history_commands_and_close_flush() {
         let tmp = Temp::new();
@@ -977,7 +1350,7 @@ mod tests {
             );
         }
         app.drain();
-        assert!(app.visible);
+        assert!(app.panel == Panel::History);
         assert_eq!(ui.message(ITEMS, LB_GETCOUNT, 0, 0), 2);
         ui.set(SEARCH, "ECON");
         app.drain();
