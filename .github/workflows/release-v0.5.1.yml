@@ -1,0 +1,53 @@
+name: Publish Type Clipboard v0.5.1
+on:
+  push:
+    branches: ['release/typeclipboard-v0.5.1']
+permissions:
+  contents: write
+concurrency: publish-typeclipboard-v0.5.1
+jobs:
+  release:
+    if: github.repository == 'oscar666123/typeclipboard'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: '1dd371a3934085dd38dc381b658a4202e8520b39'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '1dd371a3934085dd38dc381b658a4202e8520b39'
+          persist-credentials: false
+      - name: Check source and test the Windows build
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source revision' }
+          cargo test --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+          ./packaging/build-release.ps1
+          $zip = Get-Item 'artifacts/TypeClipboard-Portable-v0.5.1.zip'
+          if ((Get-Item 'target/x86_64-pc-windows-msvc/release/TypeClipboard.exe').VersionInfo.ProductVersion -ne '0.5.1') { throw 'Wrong executable version' }
+          ./tests/package-smoke.ps1 -Zip $zip.FullName
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content artifacts/SHA256SUMS.txt -Encoding ascii
+          Get-Content artifacts/SHA256SUMS.txt
+      - name: Publish the verified archive and checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          ## Type Clipboard for Windows x64
+          
+          Download **TypeClipboard-Portable-v0.5.1.zip**, extract it to a folder and launch **TypeClipboard.exe**. Close any earlier instance first. The portable app uses your existing settings and history.
+          
+          ## What's new since v0.4.1
+          
+          - Rebuilt in Rust with native Windows controls and a standalone executable.
+          - The editor keeps Type, Stop and delay controls together. Settings and History open alongside it or use the same space on narrow screens.
+          - Press Ctrl+H to search history. Enter loads a result, Ctrl+Enter types it again and Esc returns to the editor.
+          - History shows timestamps, completion status and use counts. Recording is off by default for new users. Saved history contains plain text.
+          - RDP / Citrix mode uses US keyboard scan codes with a minimum 1.5-second start delay and 50 ms between keys. Use Unicode mode for non-ASCII text.
+          
+          The SHA-256 checksum for the portable ZIP is in **SHA256SUMS.txt**.
+          '@ | Set-Content notes.md -Encoding utf8
+          gh release create v0.5.1 artifacts/TypeClipboard-Portable-v0.5.1.zip artifacts/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:SOURCE_SHA --title 'Type Clipboard v0.5.1' --notes-file notes.md --latest
