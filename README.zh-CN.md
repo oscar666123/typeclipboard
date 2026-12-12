@@ -54,7 +54,7 @@ Type Clipboard 是一个 Windows 桌面小工具，用来把剪贴板文本模�
 - **Type**：恢复最近选定的外部目标窗口，等待开始延迟后模拟输入。
 - **Stop**：请求立即取消。
 - **Type Enter**：输入完成后追加 Enter。
-- **Emergency enabled**：启用 Emergency 全局急停快捷键。
+- **Emergency**（Shortcuts 分组）：启用 Emergency 全局急停快捷键。
 - **Emergency key**：点击按键按钮，再按下新的 Emergency 快捷键；默认 F8。
 - **Start delay (ms)**：目标窗口恢复后，到首个字符输入前的等待时间。
 - **Interkey delay (ms)**：每个字符或换行后的等待时间。
@@ -64,11 +64,11 @@ Type Clipboard 是一个 Windows 桌面小工具，用来把剪贴板文本模�
 - **Type History**：展开或收起可搜索的历史侧栏。
 - **Save history (plain text)**：控制后续 Type 操作是否写入历史。新用户默认关闭，已有明确设置继续保留。
 - **Pause History**：在当前程序运行期间暂停记录，已有历史仍可使用。
-- **Maximum history items**：设置 20–1000 条未置顶历史上限。
+- **History limit**：设置 20–1000 条未置顶历史上限。
 
 从旧版本迁移的设置会保留已禁用的 Type 或 Stop 快捷键；点击对应按钮录入新按键后，该快捷键会启用。
 
-历史卡片菜单包含 **Load to textbox**、**Type again**、**Copy to clipboard**、**Pin / Unpin** 和 **Delete**。**Clear all** 会在确认后清除未置顶记录；侧栏菜单可以在更强确认后删除包括置顶记录在内的全部历史。
+历史列表右键菜单包含 **Load to textbox**、**Type again**、**Copy to clipboard**、**Pin / Unpin** 和 **Delete**。**Clear unpinned** 会在确认后清除未置顶记录；侧栏菜单可以在更强确认后删除包括置顶记录在内的全部历史。
 
 键盘操作：
 
@@ -94,31 +94,18 @@ Type History 保存在 `%APPDATA%\TypeClipboard\type-history.json`。历史记�
 
 ## 从源码构建
 
-要求：
-
-- Windows
-- .NET 8 SDK 或更新稳定版 .NET SDK
-- Visual Studio 2022 或 `dotnet` CLI
-
-构建：
+当前默认版本使用 Rust 和原生 Win32 控件，发布的 EXE 可独立运行。Windows 开发环境需要 Rust 1.88 或更新版本、x64 MSVC C++ 构建工具和 Windows SDK。
 
 ```powershell
-dotnet build .\TypeClipboard.sln
+cargo run --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+.\packaging\build-release.ps1
 ```
 
-运行：
+脚本从 Cargo.toml 读取版本，生成仅含 TypeClipboard.exe 的 Windows x64 便携 ZIP。可用 `-Version 0.5.0` 指定 ZIP 和 EXE 的版本。用户设置、历史文件和单实例锁与早期 C# 版本兼容。
 
-```powershell
-dotnet run --project .\TypeClipboard\TypeClipboard.csproj
-```
-
-发布 Windows x64 自包含单文件：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps1
-```
-
-脚本默认从项目文件读取版本号。需要构建指定数字版本时，可添加 `-Version 0.4.0`；ZIP 文件名和 EXE 版本信息会使用同一个值。
+关闭 Type Clipboard 后，运行 `.\tests\package-smoke.ps1 -Zip .\artifacts\TypeClipboard-Portable-v0.5.0.zip` 可用临时配置验证打包的 EXE。在交互式 Windows 桌面加上 `-TestTyping`，还可核对专用文本框实际收到的 Unicode 文本和美式键盘扫描码。此测试使用 English (US) 布局，请关闭 Caps Lock 并松开修饰键。
 
 ## 已知运行边界
 
@@ -128,7 +115,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 - 停止逻辑会在每个字符前和每次延迟后检查取消；已经发给 Windows 的单个按键事件无法撤回。
 - 程序在开始输入前恢复并锁定目标窗口；切换到其他本地窗口或可识别的其他输入控件会停止本次输入。
 - 全局快捷键被其他程序占用时可能注册失败，Type Clipboard 会在状态栏显示提示。
-- 置顶历史不会被容量上限自动清理，也不会被普通 **Clear all** 删除。
-- 历史文件损坏时会重命名为 `type-history-corrupted-<时间戳>.json`，程序会使用空历史继续运行。
+- 置顶历史不会被容量上限自动清理，也不会被普通 **Clear unpinned** 删除。
+- 历史文件损坏时会重命名为 `type-history-corrupted-<UUID>.json`，程序会使用空历史继续运行。
 
 每个用户同时运行一个实例。关闭窗口会等待历史保存完成；保存失败时保留窗口并显示错误。
+
+## RDP / Citrix 输入排查
+
+按 F9 后本地状态没有变化时，点击本地程序的 **Type** 按钮。远程客户端可能将功能键转发到服务器。通过本地状态栏确认输入已经启动。
+
+输入已经启动、远程输入框仍为空时，勾选 **RDP / Citrix mode**。兼容模式发送 English (US) 键盘扫描码，启动延迟至少 1.5 秒，字符间隔至少 50 毫秒。请将远程键盘设为 English (US)，切换到直接英文输入，并关闭本地和远程的 Caps Lock；松开 Ctrl、Alt、Shift 和 Windows 键，保持目标输入框选中。
+
+兼容模式支持可打印 ASCII、回车和 Tab。Tab 会产生真实按键，可能切换输入框并触发已有的焦点保护。遇到中文等字符会在发送前提示改用 Unicode 模式，Unicode 的实际转发取决于客户端和服务器配置。
+
+“Input sent”表示本地输入事件已发送，请核对远程文本。排查期间建议取消 **Type Enter**，避免自动提交。Windows 拒绝注入时，请核对目标程序权限及管理员配置的输入策略。远程键盘布局和 Caps Lock 状态需要人工确认。

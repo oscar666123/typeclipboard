@@ -26,7 +26,7 @@ Type Clipboard is a small Windows desktop app that simulates typing clipboard te
 - Stops when the active window or detectable focused control changes during typing.
 - Saves text sent through the **Type** action to a local Type History with Started, Completed, Stopped, and Failed states.
 - Reuses exact duplicate history entries while updating their last-used time and use count.
-- Provides searchable history cards with load, type again, copy, pin, and delete actions.
+- Provides a searchable history list with load, type again, copy, pin, and delete actions.
 - Supports pausing history, disabling new history recording, and keeping pinned entries during normal clearing.
 - Limits unpinned history to a configurable 20–1000 entries; the default is 100.
 
@@ -54,7 +54,7 @@ Always launch the extracted copy. Archive preview tools may start the EXE from a
 - **Type**: restores the most recently selected external target and types after the start delay.
 - **Stop**: requests immediate cancellation.
 - **Type Enter**: sends Enter after all text is typed.
-- **Emergency enabled**: enables the global Emergency stop shortcut.
+- **Emergency** (Shortcuts group): enables the global Emergency stop shortcut.
 - **Emergency key**: click the key button, then press a new Emergency shortcut; the default is F8.
 - **Start delay (ms)**: time from target restoration to the first typed character.
 - **Interkey delay (ms)**: delay after each typed character or line break.
@@ -64,11 +64,11 @@ Always launch the extracted copy. Archive preview tools may start the EXE from a
 - **Type History**: opens or collapses the searchable history panel.
 - **Save history (plain text)**: controls whether future Type actions are recorded. Disabled by default for new users; existing explicit settings are preserved.
 - **Pause History**: pauses recording for the current app session while keeping existing history available.
-- **Maximum history items**: sets the unpinned history limit from 20 to 1000.
+- **History limit**: sets the unpinned history limit from 20 to 1000.
 
 Settings migrated from an older release preserve a disabled Type or Stop shortcut. Recording a new key on the corresponding button enables it.
 
-History card actions include **Load to textbox**, **Type again**, **Copy to clipboard**, **Pin / Unpin**, and **Delete**. **Clear all** removes unpinned entries after confirmation. The panel menu can delete all history, including pinned entries, with a stronger confirmation.
+History list actions include **Load to textbox**, **Type again**, **Copy to clipboard**, **Pin / Unpin**, and **Delete**. **Clear unpinned** removes unpinned entries after confirmation. The **Delete all including pinned** button asks for confirmation before removing every entry.
 
 Keyboard navigation:
 
@@ -94,31 +94,18 @@ Repeated **Auto loaded** messages, rapid status updates, or visible window flick
 
 ## Build From Source
 
-Requirements:
-
-- Windows
-- .NET 8 SDK or newer stable .NET SDK
-- Visual Studio 2022 or `dotnet` CLI
-
-Build:
+The default implementation uses Rust and native Win32 controls. The portable EXE runs independently. Building requires Windows, Rust 1.88 or newer, the x64 MSVC C++ build tools, and the Windows SDK.
 
 ```powershell
-dotnet build .\TypeClipboard.sln
+cargo run --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+.\packaging\build-release.ps1
 ```
 
-Run:
+The script reads the version from Cargo.toml and produces a Windows x64 ZIP containing TypeClipboard.exe. Use `-Version 0.5.0` to override the ZIP and EXE version. Settings, history files, and the per-user instance lock stay compatible with earlier C# releases.
 
-```powershell
-dotnet run --project .\TypeClipboard\TypeClipboard.csproj
-```
-
-Publish a self-contained Windows x64 build:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps1
-```
-
-The script reads the default version from the project file. To build a specific numeric version, add `-Version 0.4.0`; the ZIP name and EXE metadata use the same value.
+With Type Clipboard closed, run `.\tests\package-smoke.ps1 -Zip .\artifacts\TypeClipboard-Portable-v0.5.0.zip` to check the packaged EXE with a temporary profile. Add `-TestTyping` on an interactive Windows desktop to verify received Unicode text and US scan codes in a dedicated text box. Use an English (US) layout, turn off Caps Lock, and release modifier keys for this test.
 
 ## Known Runtime Boundaries
 
@@ -128,7 +115,17 @@ The script reads the default version from the project file. To build a specific 
 - Stop cancellation is checked before each character and after each delay. A key event already sent to Windows cannot be recalled.
 - The app restores and locks the target before typing. Changing to another local window or detectable focused control stops the run.
 - A global shortcut may be unavailable when another app already registered it; Type Clipboard reports this in the status bar.
-- Pinned history entries are excluded from automatic limit cleanup and normal **Clear all** operations.
-- A corrupted history file is renamed to `type-history-corrupted-<timestamp>.json`, and the app continues with an empty history.
+- Pinned history entries are excluded from automatic limit cleanup and normal **Clear unpinned** operations.
+- A corrupted history file is renamed to `type-history-corrupted-<UUID>.json`, and the app continues with an empty history.
 
 The app runs as a single instance per user. Closing waits for pending history saves; a save failure keeps the window open and displays the error.
+
+## RDP / Citrix input troubleshooting
+
+If F9 has no effect, click **Type** in the local app. Remote clients can route function keys into the remote session. Watch the local status bar to confirm that typing starts.
+
+If typing starts but the remote field stays empty, enable **RDP / Citrix mode**. This sends English (US) keyboard scan codes, waits at least 1.5 seconds before typing, and uses at least 50 ms between characters. Set the remote keyboard to English (US), use direct English input, and turn Caps Lock off on both computers. Release Ctrl, Alt, Shift and Windows keys. Keep the intended target field selected.
+
+Remote mode supports printable ASCII plus Enter and Tab. Tab acts as a physical Tab key and may change focus; the existing target-field guard then stops typing. Unsupported text is rejected before sending any characters. Use Unicode mode for Chinese and other Unicode text; successful forwarding depends on the remote client and server configuration.
+
+“Input sent” confirms local event submission. Verify the remote text before submitting it; clear **Type Enter** while diagnosing. If Windows rejects injection, check the target application's privilege level and your administrator's input policies. This mode respects those restrictions. Keyboard layout and Caps Lock state inside a remote session require manual verification.

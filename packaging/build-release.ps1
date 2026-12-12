@@ -1,51 +1,25 @@
-param(
-    [string]$Version
-)
+param([string]$Version)
 
 $ErrorActionPreference = "Stop"
-
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$projectPath = Join-Path $repoRoot "TypeClipboard\TypeClipboard.csproj"
-$projectXml = [xml](Get-Content -LiteralPath $projectPath)
+$manifest = Join-Path $repoRoot "Cargo.toml"
+$metadata = cargo metadata --manifest-path $manifest --no-deps --locked --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $metadata.packages[0].version }
+if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "Use a three- or four-part numeric version." }
 
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    $Version = [string]($projectXml.Project.PropertyGroup.Version | Select-Object -First 1)
+$target = "x86_64-pc-windows-msvc"
+$previousVersion = $env:TYPECLIPBOARD_VERSION
+try {
+    $env:TYPECLIPBOARD_VERSION = $Version
+    cargo build --manifest-path $manifest --target $target --release --locked
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+} finally {
+    $env:TYPECLIPBOARD_VERSION = $previousVersion
 }
-
-if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-    throw "Version must contain three or four numeric components, for example 0.2.2."
-}
-
-$artifactsDir = Join-Path $repoRoot "artifacts"
-$publishDir = Join-Path $artifactsDir "publish"
-$portableZip = Join-Path $artifactsDir "TypeClipboard-Portable-v$Version.zip"
-
-New-Item -ItemType Directory -Force -Path $artifactsDir | Out-Null
-$resolvedArtifacts = [IO.Path]::GetFullPath($artifactsDir).TrimEnd('\') + '\'
-$resolvedPublish = [IO.Path]::GetFullPath($publishDir)
-if (!$resolvedPublish.StartsWith($resolvedArtifacts, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Publish directory must stay inside artifacts."
-}
-if (Test-Path -LiteralPath $publishDir) { Remove-Item -LiteralPath $publishDir -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
-
-dotnet publish $projectPath `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:EnableCompressionInSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:Version=$Version `
-    -p:AssemblyVersion=$Version `
-    -p:FileVersion=$Version `
-    -p:DebugType=None `
-    -p:DebugSymbols=false `
-    -o $publishDir
-
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
-
-if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
-Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $portableZip -Force
-
-Get-Item $portableZip | Select-Object FullName, Length
+$exe = Join-Path $metadata.target_directory "$target\release\TypeClipboard.exe"
+$artifacts = Join-Path $repoRoot "artifacts"
+New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
+$zip = Join-Path $artifacts "TypeClipboard-Portable-v$Version.zip"
+Compress-Archive -LiteralPath $exe -DestinationPath $zip -Force
+Get-Item -LiteralPath $zip | Select-Object FullName, Length
